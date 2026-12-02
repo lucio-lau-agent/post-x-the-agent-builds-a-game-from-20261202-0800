@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Melon Catch — a tiny game built by an AI agent</title>
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    background: #0e1a12;
+    font-family: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+    display: flex; align-items: center; justify-content: center;
+    min-height: 100vh; overflow: hidden;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #wrap { position: relative; width: min(96vw, 960px); }
+  canvas {
+    display: block; width: 100%; height: auto; border-radius: 14px;
+    background: linear-gradient(#bfe8ff 0%, #dff6ff 55%, #fdf3c8 100%);
+    box-shadow: 0 18px 50px rgba(0,0,0,.5);
+    touch-action: none; cursor: pointer;
+  }
+  .overlay {
+    position: absolute; inset: 0; border-radius: 14px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 24px; gap: 14px;
+    background: rgba(10, 26, 16, .55); color: #fff;
+    backdrop-filter: blur(2px);
+  }
+  .overlay.hidden { display: none; }
+  .overlay h1 { font-size: clamp(30px, 6vw, 54px); letter-spacing: .5px; }
+  .overlay h1 .accent { color: #ffd23f; }
+  .overlay p { font-size: clamp(14px, 2.4vw, 19px); line-height: 1.55; max-width: 560px; }
+  .overlay .rules { font-size: clamp(13px, 2vw, 16px); opacity: .92; line-height: 1.7; }
+  .btn {
+    margin-top: 6px; border: 0; border-radius: 999px; cursor: pointer;
+    background: #ffd23f; color: #40260a; font-weight: 700;
+    font-size: clamp(16px, 2.6vw, 21px); padding: 13px 34px;
+    box-shadow: 0 6px 0 #d9a400; transition: transform .08s ease, box-shadow .08s ease;
+  }
+  .btn:active { transform: translateY(4px); box-shadow: 0 2px 0 #d9a400; }
+  #finalScore { font-size: clamp(22px, 4vw, 34px); font-weight: 700; color: #ffd23f; }
+  #credit {
+    position: absolute; left: 0; right: 0; bottom: -26px; text-align: center;
+    color: #9fc5a8; font-size: 12.5px; letter-spacing: .3px;
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="960" height="540"></canvas>
+
+  <div class="overlay" id="startScreen">
+    <h1>Melon <span class="accent">Catch</span></h1>
+    <p>The harvest truck hit a bump and the orchard's fruit is raining from the sky.
+       Slide your basket, catch the fruit, dodge the bombs.</p>
+    <p class="rules">
+      Move: mouse, finger, or &#8592; &#8594; arrow keys<br>
+      Fruit +10 &nbsp;&middot;&nbsp; Melon +20 &nbsp;&middot;&nbsp; Golden melon +50<br>
+      Miss a fruit or catch a bomb and you lose a life. You have 3.
+    </p>
+    <button class="btn" id="startBtn">Start catching</button>
+  </div>
+
+  <div class="overlay hidden" id="overScreen">
+    <h1>Game <span class="accent">Over</span></h1>
+    <div id="finalScore">Score: 0</div>
+    <p id="overLine">The orchard thanks you for your service.</p>
+    <button class="btn" id="againBtn">Catch again</button>
+  </div>
+
+  <div id="credit">Melon Catch &middot; a tiny browser game written from one prompt by an AI agent</div>
+</div>
+
+<script>
+"use strict";
+// ---------- Setup ----------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const startScreen = document.getElementById('startScreen');
+const overScreen = document.getElementById('overScreen');
+const finalScoreEl = document.getElementById('finalScore');
+const overLineEl = document.getElementById('overLine');
+
+// ---------- Input: pointer + keys drive the basket ----------
+const input = { x: W / 2, left: false, right: false };
+function pointerX(evt) {
+  const r = canvas.getBoundingClientRect();
+  const cx = (evt.touches ? evt.touches[0].clientX : evt.clientX);
+  return (cx - r.left) * (W / r.width);
+}
+canvas.addEventListener('mousemove', e => { input.x = pointerX(e); });
+canvas.addEventListener('touchstart', e => { input.x = pointerX(e); e.preventDefault(); }, { passive: false });
+canvas.addEventListener('touchmove', e => { input.x = pointerX(e); e.preventDefault(); }, { passive: false });
+window.addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft') input.left = true;
+  if (e.key === 'ArrowRight') input.right = true;
+  if ((e.key === ' ' || e.key === 'Enter') && state.mode !== 'play') startGame();
+});
+window.addEventListener('keyup', e => {
+  if (e.key === 'ArrowLeft') input.left = false;
+  if (e.key === 'ArrowRight') input.right = false;
+});
+document.getElementById('startBtn').addEventListener('click', startGame);
+document.getElementById('againBtn').addEventListener('click', startGame);
+
+// ---------- Drawing helpers ----------
+function drawBasket(x, y) {
+  // woven basket: trapezoid body + rim
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = '#b5762c';
+  ctx.beginPath();
+  ctx.moveTo(-52, 0); ctx.lineTo(52, 0); ctx.lineTo(40, 40); ctx.lineTo(-40, 40);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(90,50,10,.55)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(-47, 13); ctx.lineTo(47, 13); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-43, 26); ctx.lineTo(43, 26); ctx.stroke();
+  ctx.fillStyle = '#8d5a1e';
+  ctx.fillRect(-58, -8, 116, 10);
+  ctx.restore();
+}
+function drawFruit(f) {
+  ctx.save();
+  ctx.translate(f.x, f.y);
+  ctx.rotate(f.rot);
+  if (f.kind === 'bomb') {
+    ctx.fillStyle = '#2b2f36';
+    ctx.beginPath(); ctx.arc(0, 2, f.r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.35)';
+    ctx.beginPath(); ctx.arc(-f.r * .35, -f.r * .3, f.r * .28, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#6b4f2a'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, -f.r + 2); ctx.quadraticCurveTo(6, -f.r - 8, 12, -f.r - 6); ctx.stroke();
+    ctx.fillStyle = '#ffcf3f';
+    ctx.beginPath(); ctx.arc(13, -f.r - 6, 3.4, 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.fillStyle = f.color;
+    ctx.beginPath(); ctx.arc(0, 0, f.r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.38)';
+    ctx.beginPath(); ctx.arc(-f.r * .35, -f.r * .35, f.r * .3, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#5d4020'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, -f.r + 2); ctx.lineTo(3, -f.r - 7); ctx.stroke();
+    ctx.fillStyle = '#3f9e4d';
+    ctx.beginPath(); ctx.ellipse(9, -f.r - 5, 8, 4, .5, 0, Math.PI * 2); ctx.fill();
+    if (f.kind === 'gold') {
+      ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(0, 0, f.r + 4 + Math.sin(performance.now() / 160) * 1.6, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+// ---------- Game state ----------
+const FRUITS = [
+  { kind: 'apple',  color: '#e8452c', r: 17, pts: 10, w: 46 },
+  { kind: 'orange', color: '#f58a1f', r: 17, pts: 10, w: 30 },
+  { kind: 'melon',  color: '#37b24d', r: 21, pts: 20, w: 14 },
+  { kind: 'gold',   color: '#ffcf3f', r: 19, pts: 50, w: 4 },
+  { kind: 'bomb',   color: '#2b2f36', r: 16, pts: 0,  w: 6 }
+];
+const state = {
+  mode: 'start',           // 'start' | 'play' | 'over'
+  score: 0, lives: 3,
+  basketX: W / 2, basketY: H - 56,
+  items: [], particles: [],
+  spawnIn: 0, elapsed: 0, last: 0, flash: 0
+};
+window.__melon = state;    // lets a demo driver (and curious humans) peek at the game
+
+function pickKind() {
+  let total = 0; for (const f of FRUITS) total += f.w;
+  let roll = Math.random() * total;
+  for (const f of FRUITS) { roll -= f.w; if (roll <= 0) return f; }
+  return FRUITS[0];
+}
+function spawn() {
+  const base = pickKind();
+  const speed = 150 + state.elapsed * 6 + Math.random() * 90;   // falls faster over time
+  state.items.push({
+    kind: base.kind, color: base.color, r: base.r, pts: base.pts,
+    x: 30 + Math.random() * (W - 60), y: -26,
+    vy: speed, sway: Math.random() * Math.PI * 2, swayAmp: 8 + Math.random() * 16,
+    rot: (Math.random() - .5) * .6
+  });
+}
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    state.particles.push({
+      x, y, vx: (Math.random() - .5) * 260, vy: -Math.random() * 240 - 40,
+      life: .55, color, r: 2.5 + Math.random() * 3
+    });
+  }
+}
+function loseLife() {
+  state.lives -= 1;
+  state.flash = .28;
+  if (state.lives <= 0) gameOver();
+}
+function gameOver() {
+  state.mode = 'over';
+  finalScoreEl.textContent = 'Score: ' + state.score;
+  overLineEl.textContent =
+    state.score >= 400 ? 'A legendary harvest. The orchard bows to you.' :
+    state.score >= 200 ? 'A fine harvest! The fruit stand is proud.' :
+                         'The orchard thanks you for your service.';
+  overScreen.classList.remove('hidden');
+}
+function startGame() {
+  state.mode = 'play';
+  state.score = 0; state.lives = 3;
+  state.items = []; state.particles = [];
+  state.spawnIn = .3; state.elapsed = 0; state.flash = 0;
+  state.basketX = W / 2; input.x = W / 2;
+  startScreen.classList.add('hidden');
+  overScreen.classList.add('hidden');
+}
+
+// ---------- Update ----------
+function update(dt) {
+  if (state.mode !== 'play') return;
+  state.elapsed += dt;
+  if (state.flash > 0) state.flash -= dt;
+
+  // basket follows pointer, or arrow keys
+  if (input.left) input.x -= 560 * dt;
+  if (input.right) input.x += 560 * dt;
+  input.x = Math.max(56, Math.min(W - 56, input.x));
+  state.basketX += (input.x - state.basketX) * Math.min(1, dt * 14);
+
+  // spawn cadence tightens as the game goes on
+  state.spawnIn -= dt;
+  if (state.spawnIn <= 0) {
+    spawn();
+    state.spawnIn = Math.max(.34, .85 - state.elapsed * .012) * (0.7 + Math.random() * .6);
+  }
+
+  const rimY = state.basketY - 6;
+  for (let i = state.items.length - 1; i >= 0; i--) {
+    const f = state.items[i];
+    f.y += f.vy * dt;
+    f.sway += dt * 2.2;
+    f.x += Math.sin(f.sway) * f.swayAmp * dt;
+    // caught?
+    if (f.vy > 0 && f.y + f.r >= rimY && f.y - f.r <= rimY + 26 &&
+        Math.abs(f.x - state.basketX) <= 56) {
+      if (f.kind === 'bomb') { burst(f.x, rimY, '#2b2f36', 16); loseLife(); }
+      else { state.score += f.pts; burst(f.x, rimY, f.color, 10); }
+      state.items.splice(i, 1);
+      continue;
+    }
+    // missed?
+    if (f.y - f.r > H) {
+      if (f.kind !== 'bomb') loseLife();
+      state.items.splice(i, 1);
+    }
+  }
+  for (let i = state.particles.length - 1; i >= 0; i--) {
+    const p = state.particles[i];
+    p.life -= dt;
+    if (p.life <= 0) { state.particles.splice(i, 1); continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 620 * dt;
+  }
+}
+
+// ---------- Render ----------
+function render() {
+  ctx.clearRect(0, 0, W, H);
+  // sun + drifting clouds
+  ctx.fillStyle = '#ffd94d';
+  ctx.beginPath(); ctx.arc(W - 92, 84, 34, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,217,77,.35)';
+  ctx.beginPath(); ctx.arc(W - 92, 84, 48, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.92)';
+  const drift = (performance.now() / 90) % (W + 260);
+  for (const [cx, cy, s] of [[-140, 66, 1], [240, 110, .7], [620, 52, .85]]) {
+    const x = ((cx + drift * s) % (W + 260)) - 130;
+    ctx.beginPath();
+    ctx.ellipse(x, cy, 44 * s, 17 * s, 0, 0, Math.PI * 2);
+    ctx.ellipse(x + 30 * s, cy + 4 * s, 32 * s, 13 * s, 0, 0, Math.PI * 2);
+    ctx.ellipse(x - 32 * s, cy + 5 * s, 28 * s, 12 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // rolling hills + ground strip
+  ctx.fillStyle = '#8ed08a';
+  ctx.beginPath(); ctx.ellipse(140, H + 60, 420, 130, 0, Math.PI, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#79c173';
+  ctx.beginPath(); ctx.ellipse(830, H + 70, 460, 140, 0, Math.PI, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#6db368';
+  ctx.fillRect(0, H - 26, W, 26);
+
+  for (const f of state.items) drawFruit(f);
+  drawBasket(state.basketX, state.basketY);
+  for (const p of state.particles) {
+    ctx.globalAlpha = Math.max(0, p.life / .55);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // HUD
+  ctx.fillStyle = 'rgba(20,40,24,.78)';
+  ctx.fillRect(14, 12, 300, 44);
+  ctx.fillStyle = '#fff';
+  ctx.font = '700 24px "Avenir Next", "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText('Score: ' + state.score, 28, 35);
+  ctx.font = '600 17px "Avenir Next", "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,.85)';
+  ctx.fillText('Speed x' + (1 + state.elapsed * .04).toFixed(1), 196, 36);
+  // lives as hearts
+  for (let i = 0; i < 3; i++) {
+    const hx = W - 34 - i * 38, hy = 32;
+    ctx.fillStyle = i < state.lives ? '#ff4d6d' : 'rgba(30,30,30,.28)';
+    ctx.beginPath();
+    ctx.moveTo(hx, hy + 10);
+    ctx.bezierCurveTo(hx - 15, hy - 4, hx - 7, hy - 16, hx, hy - 6);
+    ctx.bezierCurveTo(hx + 7, hy - 16, hx + 15, hy - 4, hx, hy + 10);
+    ctx.fill();
+  }
+  if (state.flash > 0) {
+    ctx.fillStyle = 'rgba(232,45,44,' + (state.flash * .8) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+function frame(ts) {
+  const dt = Math.min(.05, state.last ? (ts - state.last) / 1000 : 0);
+  state.last = ts;
+  update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
